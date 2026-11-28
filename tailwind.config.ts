@@ -1,4 +1,4 @@
-import type { Config } from "tailwindcss";
+﻿import type { Config } from "tailwindcss";
 
 const config: Config = {
   darkMode: ["class"],
@@ -22,6 +22,15 @@ const config: Config = {
         ring: "hsl(var(--ring))",
         background: "hsl(var(--background))",
         foreground: "hsl(var(--foreground))",
+        neon: {
+          DEFAULT: "#d4ff00",
+          hover: "#b8e600",
+          glow: "rgba(212, 255, 0, 0.35)",
+        },
+        darkBg: "#08090c",
+        darkSurface: "#101217",
+        darkCard: "#141720",
+        darkBorder: "#202533",
         primary: {
           DEFAULT: "hsl(var(--primary))",
           foreground: "hsl(var(--primary-foreground))",
@@ -51,8 +60,8 @@ const config: Config = {
           foreground: "hsl(var(--card-foreground))",
         },
         trading: {
-          bull: "#10b981", // green-500
-          bear: "#ef4444", // red-500
+          bull: "#10b981",
+          bear: "#ef4444",
           bg: "#06080f",
           card: "#0f1523",
           border: "#1e2638",
@@ -74,6 +83,8 @@ const config: Config = {
         },
       },
       boxShadow: {
+        "glow-neon": "0 0 25px -5px rgba(212, 255, 0, 0.45)",
+        "glow-neon-lg": "0 0 50px -10px rgba(212, 255, 0, 0.4)",
         "glow-purple": "0 0 25px -5px rgba(139, 92, 246, 0.4)",
         "glow-purple-lg": "0 0 50px -10px rgba(139, 92, 246, 0.35)",
         "glow-emerald": "0 0 25px -5px rgba(16, 185, 129, 0.3)",
@@ -84,10 +95,18 @@ const config: Config = {
         md: "calc(var(--radius) - 2px)",
         sm: "calc(var(--radius) - 4px)",
       },
+      animation: {
+        "marquee": "marquee 25s linear infinite",
+      },
+      keyframes: {
+        marquee: {
+          "0%": { transform: "translateX(0%)" },
+          "100%": { transform: "translateX(-50%)" },
+        },
+      },
     },
   },
   plugins: [],
 };
 
 export default config;
-
