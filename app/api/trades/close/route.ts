@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+﻿import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
@@ -9,6 +9,7 @@ import { calculatePnL } from '@/lib/engine/pnl';
 const closePositionSchema = z.object({
   positionId: z.string().uuid(),
   reason: z.enum(['MANUAL', 'SL', 'TP', 'LIQUIDATION', 'BREACH', 'ADMIN']).default('MANUAL'),
+  clientPrice: z.number().positive().optional().nullable(),
 });
 
 export async function POST(req: NextRequest) {
@@ -22,7 +23,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: validation.error.format() }, { status: 400 });
     }
 
-    const { positionId, reason } = validation.data;
+    const { positionId, reason, clientPrice } = validation.data;
     const admin = createAdminClient();
 
     // 1. Fetch position details
@@ -42,9 +43,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
     }
 
-    // 2. Fetch authoritative live market price from Binance REST
-    const ticker = await fetchBinanceBookTicker(pos.symbol);
-    // Closing a BUY position means selling; closing a SELL position means buying
+    // 2. Fetch live market price (supports both crypto & forex/gold)
+    const ticker = await fetchBinanceBookTicker(pos.symbol, clientPrice || Number(pos.current_price) || Number(pos.entry_price));
     const closeSide = pos.side === 'BUY' ? 'SELL' : 'BUY';
     const execution = calculateExecutionPrice(closeSide, ticker.midPrice);
     const exitPrice = execution.executedPrice;
@@ -57,12 +57,10 @@ export async function POST(req: NextRequest) {
     });
 
     if (rpcError) {
-      // Fallback direct execution
       const pnlCalc = calculatePnL(position.side, Number(position.size), Number(position.entry_price), exitPrice, true);
       const newBalance = Number(account.current_balance) + pnlCalc.netPnl;
       const newMarginUsed = Math.max(0, Number(account.margin_used) - Number(position.margin));
 
-      // Record trade
       const { data: trade } = await admin.from('trades').insert({
         account_id: account.id,
         position_id: position.id,
@@ -78,10 +76,8 @@ export async function POST(req: NextRequest) {
         closed_at: new Date().toISOString(),
       }).select().single();
 
-      // Delete position
       await admin.from('positions').delete().eq('id', positionId);
 
-      // Update account balance
       await admin.from('trading_accounts').update({
         current_balance: newBalance,
         current_equity: newBalance,
@@ -90,7 +86,6 @@ export async function POST(req: NextRequest) {
         high_water_mark: Math.max(Number(account.high_water_mark), newBalance),
       }).eq('id', account.id);
 
-      // Record equity snapshot
       await admin.from('equity_snapshots').insert({
         account_id: account.id,
         equity: newBalance,

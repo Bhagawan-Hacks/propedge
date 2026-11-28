@@ -1,16 +1,17 @@
-import { NextRequest, NextResponse } from 'next/server';
+﻿import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { fetchBinanceBookTicker } from '@/lib/binance/rest';
 import { calculateExecutionPrice } from '@/lib/engine/slippage';
 import { calculateRequiredMargin, MAX_PROP_LEVERAGE } from '@/lib/engine/margin';
+import { isMarketOpen, getMarketClosedMessage } from '@/lib/engine/market-hours';
 import { rateLimiter, RATE_LIMIT_PRESETS, getClientIp } from '@/lib/rate-limit';
 import { sanitizeString } from '@/lib/sanitize';
 
 const executeOrderSchema = z.object({
   accountId: z.string().uuid(),
-  symbol: z.string().min(3).max(10),
+  symbol: z.string().min(3).max(12),
   side: z.enum(['BUY', 'SELL']),
   type: z.enum(['MARKET', 'LIMIT']).default('MARKET'),
   size: z.number().positive().max(1000),
@@ -51,10 +52,19 @@ export async function POST(req: NextRequest) {
     }
 
     const { accountId, side, size, leverage, clientPrice, stopLoss, takeProfit } = validation.data;
-    const symbol = sanitizeString(validation.data.symbol).toUpperCase();
+    const symbol = sanitizeString(validation.data.symbol).replace('/', '').toUpperCase();
+
+    // 4. Market-hours guard (block weekend/closed market execution for Forex & Gold)
+    if (!isMarketOpen(symbol)) {
+      return NextResponse.json(
+        { error: getMarketClosedMessage(symbol) },
+        { status: 400 }
+      );
+    }
+
     const admin = createAdminClient();
 
-    // 4. Fetch and verify account ownership and status
+    // 5. Fetch and verify account ownership and status
     const { data: account, error: accError } = await admin
       .from('trading_accounts')
       .select('*')
@@ -67,7 +77,6 @@ export async function POST(req: NextRequest) {
 
     const acc = account as any;
 
-    // Verify account ownership
     if (user && acc.user_id !== user.id) {
       const { data: profile } = await supabase
         .from('profiles')
@@ -82,11 +91,11 @@ export async function POST(req: NextRequest) {
 
     if (!['phase1', 'phase2', 'funded'].includes(acc.status)) {
       return NextResponse.json({
-        error: `Account is not eligible to trade (current status: ${acc.status})`
+        error: `Account is not eligible to trade (current status: ${acc.status})`,
       }, { status: 400 });
     }
 
-    // 5. Fetch live market price with multi-mirror support & client price fallback
+    // 6. Fetch live market price (fast concurrent mirrors for crypto; instant for forex/gold)
     const ticker = await fetchBinanceBookTicker(symbol, clientPrice || undefined);
 
     let basePrice: number;
@@ -103,7 +112,7 @@ export async function POST(req: NextRequest) {
     const executionDetails = calculateExecutionPrice(side, basePrice);
     const executedPrice = executionDetails.executedPrice;
 
-    // 6. Margin check
+    // 7. Margin check
     const marginCalc = calculateRequiredMargin(size, executedPrice, leverage);
     if (marginCalc.requiredMargin > Number(acc.free_margin)) {
       return NextResponse.json({
@@ -111,7 +120,7 @@ export async function POST(req: NextRequest) {
       }, { status: 400 });
     }
 
-    // 7. Atomic trade execution via Supabase RPC or locked insert
+    // 8. Atomic trade execution via Supabase RPC or direct fallback
     const { data: rpcResult, error: rpcError } = await admin.rpc('execute_trade_atomic', {
       p_account_id: accountId,
       p_symbol: symbol,
@@ -124,7 +133,6 @@ export async function POST(req: NextRequest) {
     });
 
     if (rpcError) {
-      // Fallback direct execution if RPC function is not yet created in remote DB
       const { data: order } = await admin.from('orders').insert({
         account_id: accountId,
         symbol,
@@ -155,7 +163,6 @@ export async function POST(req: NextRequest) {
         unrealized_pnl: 0,
       }).select().single();
 
-      // Update account margins
       const newMarginUsed = Number(account.margin_used) + marginCalc.requiredMargin;
       await admin.from('trading_accounts').update({
         margin_used: newMarginUsed,

@@ -1,16 +1,13 @@
 'use client';
 
 import React, { useState } from 'react';
-import { 
-  X, 
-  Edit3, 
-  TrendingUp, 
-  TrendingDown, 
-  Clock, 
-  CheckCircle, 
-  AlertCircle,
+import {
+  Edit3,
+  TrendingUp,
+  Clock,
   FileText,
-  Loader2
+  Loader2,
+  RefreshCw,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -18,13 +15,14 @@ import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Position, Trade, Order } from '@/types';
 import { calculatePnL } from '@/lib/engine/pnl';
+import { formatSymbolPrice, getSymbolDecimals } from '@/lib/engine/market-hours';
 
 interface PositionsTableProps {
   positions: Position[];
   trades: Trade[];
   orders: Order[];
   livePrices?: Record<string, number>;
-  onRefresh?: () => void;
+  onRefresh?: () => void | Promise<void>;
 }
 
 export function PositionsTable({ positions, trades, orders, livePrices = {}, onRefresh }: PositionsTableProps) {
@@ -33,21 +31,19 @@ export function PositionsTable({ positions, trades, orders, livePrices = {}, onR
   const [editingPosition, setEditingPosition] = useState<Position | null>(null);
   const [modifyingSl, setModifyingSl] = useState('');
   const [modifyingTp, setModifyingTp] = useState('');
-  const [journalTrade, setJournalTrade] = useState<Trade | null>(null);
-  const [journalNote, setJournalNote] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // Close position handler
-  async function handleClosePosition(positionId: string) {
-    setClosingId(positionId);
+  async function handleClosePosition(pos: Position) {
+    setClosingId(pos.id);
     try {
+      const clientPrice = livePrices[pos.symbol] ?? Number(pos.current_price) ?? Number(pos.entry_price);
       const res = await fetch('/api/trades/close', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ positionId, reason: 'MANUAL' }),
+        body: JSON.stringify({ positionId: pos.id, reason: 'MANUAL', clientPrice }),
       });
       if (!res.ok) throw new Error('Close failed');
-      onRefresh?.();
+      await onRefresh?.();
     } catch (err) {
       console.error(err);
     } finally {
@@ -55,7 +51,6 @@ export function PositionsTable({ positions, trades, orders, livePrices = {}, onR
     }
   }
 
-  // Modify SL/TP handler
   async function handleSaveModify() {
     if (!editingPosition) return;
     setLoading(true);
@@ -71,7 +66,7 @@ export function PositionsTable({ positions, trades, orders, livePrices = {}, onR
       });
       if (!res.ok) throw new Error('Modify failed');
       setEditingPosition(null);
-      onRefresh?.();
+      await onRefresh?.();
     } catch (err) {
       console.error(err);
     } finally {
@@ -79,27 +74,7 @@ export function PositionsTable({ positions, trades, orders, livePrices = {}, onR
     }
   }
 
-  // Save trading journal note
-  async function handleSaveJournal() {
-    if (!journalTrade) return;
-    setLoading(true);
-    try {
-      const res = await fetch('/api/trades/journal', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          tradeId: journalTrade.id,
-          notes: journalNote,
-        }),
-      });
-      setJournalTrade(null);
-      onRefresh?.();
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  }
+  const pendingOrders = orders.filter((o) => o.status === 'PENDING');
 
   return (
     <div className="flex flex-col h-full bg-[#080c18] border border-[#1b2234] rounded-2xl overflow-hidden text-xs shadow-xl">
@@ -124,7 +99,7 @@ export function PositionsTable({ positions, trades, orders, livePrices = {}, onR
                 : 'text-slate-400 hover:text-white'
             }`}
           >
-            Pending Orders ({orders.filter(o => o.status === 'PENDING').length})
+            Orders ({orders.length}{pendingOrders.length > 0 ? ` · ${pendingOrders.length} pending` : ''})
           </button>
           <button
             onClick={() => setActiveTab('history')}
@@ -137,6 +112,18 @@ export function PositionsTable({ positions, trades, orders, livePrices = {}, onR
             Trade History ({trades.length})
           </button>
         </div>
+
+        {onRefresh && (
+          <button
+            type="button"
+            onClick={() => onRefresh()}
+            className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-slate-400 hover:text-white hover:bg-[#131c2e] transition"
+            title="Refresh Order Book"
+          >
+            <RefreshCw className="h-3 w-3" />
+            <span>Refresh</span>
+          </button>
+        )}
       </div>
 
       {/* Content Area */}
@@ -146,7 +133,7 @@ export function PositionsTable({ positions, trades, orders, livePrices = {}, onR
             <div className="flex flex-col items-center justify-center h-48 text-slate-500 space-y-1">
               <TrendingUp className="h-8 w-8 text-slate-600" />
               <p>No active open positions</p>
-              <span className="text-[11px] text-slate-600">Execute an order using the right panel.</span>
+              <span className="text-[11px] text-slate-600">Select a symbol and click Buy or Sell to open a trade.</span>
             </div>
           ) : (
             <table className="w-full text-left font-mono border-collapse">
@@ -164,7 +151,7 @@ export function PositionsTable({ positions, trades, orders, livePrices = {}, onR
               </thead>
               <tbody className="divide-y divide-[#131c2e]">
                 {positions.map((pos) => {
-                  const currentPrice = livePrices[pos.symbol] || Number(pos.current_price) || Number(pos.entry_price);
+                  const currentPrice = livePrices[pos.symbol] ?? Number(pos.current_price) ?? Number(pos.entry_price);
                   const pnl = calculatePnL(pos.side, Number(pos.size), Number(pos.entry_price), currentPrice, false);
                   const isProfit = pnl.grossPnl >= 0;
 
@@ -177,11 +164,11 @@ export function PositionsTable({ positions, trades, orders, livePrices = {}, onR
                         </Badge>
                       </td>
                       <td className="p-3 text-slate-300">{pos.size}</td>
-                      <td className="p-3 text-slate-300">${Number(pos.entry_price).toFixed(2)}</td>
-                      <td className="p-3 text-white font-bold">${currentPrice.toFixed(2)}</td>
+                      <td className="p-3 text-slate-300">${formatSymbolPrice(Number(pos.entry_price), pos.symbol)}</td>
+                      <td className="p-3 text-white font-bold">${formatSymbolPrice(currentPrice, pos.symbol)}</td>
                       <td className="p-3 text-[11px] text-slate-400">
-                        {pos.stop_loss ? `SL: $${Number(pos.stop_loss).toFixed(2)}` : 'SL: -'}{' '}
-                        {pos.take_profit ? `| TP: $${Number(pos.take_profit).toFixed(2)}` : ''}
+                        {pos.stop_loss ? `SL: $${formatSymbolPrice(Number(pos.stop_loss), pos.symbol)}` : 'SL: -'}{' '}
+                        {pos.take_profit ? `| TP: $${formatSymbolPrice(Number(pos.take_profit), pos.symbol)}` : ''}
                       </td>
                       <td className={`p-3 text-right font-bold text-xs ${isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
                         {isProfit ? '+' : ''}${pnl.grossPnl.toFixed(2)}
@@ -201,7 +188,7 @@ export function PositionsTable({ positions, trades, orders, livePrices = {}, onR
                         </Button>
                         <Button
                           size="sm"
-                          onClick={() => handleClosePosition(pos.id)}
+                          onClick={() => handleClosePosition(pos)}
                           disabled={closingId === pos.id}
                           className="h-6 px-2 text-[10px] bg-rose-600 hover:bg-rose-500 text-white rounded-lg"
                         >
@@ -220,7 +207,7 @@ export function PositionsTable({ positions, trades, orders, livePrices = {}, onR
           orders.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-48 text-slate-500">
               <Clock className="h-8 w-8 text-slate-600 mb-1" />
-              <p>No pending limit orders</p>
+              <p>No orders yet</p>
             </div>
           ) : (
             <table className="w-full text-left font-mono border-collapse">
@@ -230,7 +217,7 @@ export function PositionsTable({ positions, trades, orders, livePrices = {}, onR
                   <th className="p-3">Type</th>
                   <th className="p-3">Side</th>
                   <th className="p-3">Size</th>
-                  <th className="p-3">Limit Price</th>
+                  <th className="p-3">Exec / Req Price</th>
                   <th className="p-3">Status</th>
                 </tr>
               </thead>
@@ -245,7 +232,9 @@ export function PositionsTable({ positions, trades, orders, livePrices = {}, onR
                       </Badge>
                     </td>
                     <td className="p-3 text-slate-300">{ord.size}</td>
-                    <td className="p-3 text-white font-bold">${Number(ord.requested_price).toFixed(2)}</td>
+                    <td className="p-3 text-white font-bold">
+                      ${formatSymbolPrice(Number(ord.executed_price ?? ord.requested_price), ord.symbol)}
+                    </td>
                     <td className="p-3">
                       <Badge variant="outline" className="text-[9px] uppercase">
                         {ord.status}
@@ -292,8 +281,8 @@ export function PositionsTable({ positions, trades, orders, livePrices = {}, onR
                         </Badge>
                       </td>
                       <td className="p-3 text-slate-300">{tr.size}</td>
-                      <td className="p-3 text-slate-400">${Number(tr.entry_price).toFixed(2)}</td>
-                      <td className="p-3 text-white font-bold">${Number(tr.exit_price).toFixed(2)}</td>
+                      <td className="p-3 text-slate-400">${formatSymbolPrice(Number(tr.entry_price), tr.symbol)}</td>
+                      <td className="p-3 text-white font-bold">${formatSymbolPrice(Number(tr.exit_price), tr.symbol)}</td>
                       <td className={`p-3 text-right font-bold ${isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
                         {isProfit ? '+' : ''}${Number(tr.realized_pnl).toFixed(2)}
                       </td>
@@ -320,8 +309,8 @@ export function PositionsTable({ positions, trades, orders, livePrices = {}, onR
                 <label className="text-slate-400 font-medium">Stop Loss ($)</label>
                 <Input
                   type="number"
-                  step="0.01"
-                  placeholder="e.g. 64000"
+                  step={Math.pow(10, -getSymbolDecimals(editingPosition.symbol))}
+                  placeholder="Optional SL"
                   value={modifyingSl}
                   onChange={(e) => setModifyingSl(e.target.value)}
                   className="bg-[#06080f] font-mono text-xs rounded-xl"
@@ -331,8 +320,8 @@ export function PositionsTable({ positions, trades, orders, livePrices = {}, onR
                 <label className="text-slate-400 font-medium">Take Profit ($)</label>
                 <Input
                   type="number"
-                  step="0.01"
-                  placeholder="e.g. 70000"
+                  step={Math.pow(10, -getSymbolDecimals(editingPosition.symbol))}
+                  placeholder="Optional TP"
                   value={modifyingTp}
                   onChange={(e) => setModifyingTp(e.target.value)}
                   className="bg-[#06080f] font-mono text-xs rounded-xl"
@@ -343,9 +332,9 @@ export function PositionsTable({ positions, trades, orders, livePrices = {}, onR
               <Button size="sm" variant="outline" onClick={() => setEditingPosition(null)} className="rounded-xl">
                 Cancel
               </Button>
-              <Button 
-                size="sm" 
-                onClick={handleSaveModify} 
+              <Button
+                size="sm"
+                onClick={handleSaveModify}
                 disabled={loading}
                 className="rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white font-bold"
               >
