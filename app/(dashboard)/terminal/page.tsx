@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import Link from 'next/link';
@@ -12,7 +12,8 @@ import {
   CheckCircle2,
   AlertCircle,
   SlidersHorizontal,
-  Clock,
+  Search,
+  Lock,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { TradingAccount, Position, Trade, Order } from '@/types';
@@ -51,12 +52,17 @@ const INITIAL_PRICES: Record<string, number> = Object.fromEntries(
 export default function TerminalPage() {
   const supabase = useMemo(() => createClient(), []);
   const containerRef = useRef<HTMLDivElement>(null);
+  const symbolMenuRef = useRef<HTMLDivElement>(null);
 
   // Accounts & symbol state
   const [accounts, setAccounts] = useState<TradingAccount[]>([DEMO_ACCOUNT]);
   const [selectedAccountId, setSelectedAccountId] = useState<string>(DEMO_ACCOUNT.id);
   const [selectedSymbol, setSelectedSymbol] = useState<string>('XAUUSD');
   const [livePrices, setLivePrices] = useState<Record<string, number>>(INITIAL_PRICES);
+
+  // Top-left symbol selector menu state
+  const [symbolMenuOpen, setSymbolMenuOpen] = useState<boolean>(false);
+  const [symbolSearch, setSymbolSearch] = useState<string>('');
 
   const [positions, setPositions] = useState<Position[]>([]);
   const [trades, setTrades] = useState<Trade[]>([]);
@@ -74,11 +80,22 @@ export default function TerminalPage() {
   // Bottom drawer state (Trading Panel / Order Book)
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
 
-  // Periodically evaluate market hours so transitions work live
+  // Periodically check market open status
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNowTick(Date.now()), 30000);
     return () => clearInterval(t);
+  }, []);
+
+  // Close symbol dropdown on outside click
+  useEffect(() => {
+    function handleClickOutside(e: MouseEvent) {
+      if (symbolMenuRef.current && !symbolMenuRef.current.contains(e.target as Node)) {
+        setSymbolMenuOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
   const activeAccount = accounts.find((a) => a.id === selectedAccountId) || accounts[0] || DEMO_ACCOUNT;
@@ -89,14 +106,27 @@ export default function TerminalPage() {
   const askPrice = currentSymbolPrice + spread;
   const marketOpen = isMarketOpen(selectedSymbol, new Date(nowTick));
 
+  const filteredSymbols = TRADEABLE_SYMBOLS.filter((sym) => {
+    const q = symbolSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      sym.value.toLowerCase().includes(q) ||
+      sym.label.toLowerCase().includes(q) ||
+      sym.name.toLowerCase().includes(q)
+    );
+  });
+
   // Real-time prices: initial Binance REST snapshot + WebSocket for crypto, market-hours-aware micro-ticks for forex/gold
   useEffect(() => {
     let cancelled = false;
 
     async function fetchInitialCryptoPrices() {
+      const symsParam = encodeURIComponent(
+        JSON.stringify(['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'])
+      );
       const endpoints = [
-        'https://data-api.binance.vision/api/v3/ticker/price?symbols=%5B%22BTCUSDT%22,%22ETHUSDT%22,%22SOLUSDT%22%5D',
-        'https://api.binance.com/api/v3/ticker/price?symbols=%5B%22BTCUSDT%22,%22ETHUSDT%22,%22SOLUSDT%22%5D',
+        `https://data-api.binance.vision/api/v3/ticker/price?symbols=${symsParam}`,
+        `https://api.binance.com/api/v3/ticker/price?symbols=${symsParam}`,
       ];
       for (const url of endpoints) {
         try {
@@ -125,7 +155,7 @@ export default function TerminalPage() {
     let ws: WebSocket | null = null;
     try {
       ws = new WebSocket(
-        'wss://stream.binance.com:9443/ws/btcusdt@miniTicker/ethusdt@miniTicker/solusdt@miniTicker'
+        'wss://stream.binance.com:9443/ws/btcusdt@miniTicker/ethusdt@miniTicker/solusdt@miniTicker/bnbusdt@miniTicker/xrpusdt@miniTicker'
       );
       ws.onmessage = (event) => {
         try {
@@ -189,7 +219,7 @@ export default function TerminalPage() {
       style: '1',
       locale: 'en',
       enable_publishing: false,
-      allow_symbol_change: true,
+      allow_symbol_change: false,
       calendar: true,
       support_host: 'https://www.tradingview.com',
       hide_side_toolbar: false,
@@ -281,7 +311,7 @@ export default function TerminalPage() {
   async function handleQuickTrade(side: 'BUY' | 'SELL') {
     if (!marketOpen) {
       setOrderToast({ type: 'error', message: getMarketClosedMessage(selectedSymbol) });
-      setTimeout(() => setOrderToast(null), 5000);
+      setTimeout(() => setOrderToast(null), 4000);
       return;
     }
     if (orderSize <= 0) {
@@ -350,6 +380,7 @@ export default function TerminalPage() {
     <div className="fixed inset-0 w-screen h-screen overflow-hidden bg-[#131722] z-50 flex flex-col select-none">
       {/* 1. TOP HEADER BAR */}
       <header className="h-11 bg-[#131722] border-b border-[#2a2e39] px-3 flex items-center justify-between z-[999] shrink-0 text-xs">
+        {/* Left: Dashboard + Brand + Top-Left Unified Symbol Search Switcher */}
         <div className="flex items-center space-x-3">
           <Link
             href="/dashboard"
@@ -365,35 +396,83 @@ export default function TerminalPage() {
             <span className="font-extrabold text-sm text-white tracking-wide">
               Prop<span className="text-violet-400">Edge</span>
             </span>
-            <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-violet-500/10 text-violet-300 border border-violet-500/20">
-              Pro Terminal
-            </span>
           </div>
-        </div>
 
-        {/* Center: Synced Asset Selector + Live Price */}
-        <div className="hidden md:flex items-center space-x-2 font-mono text-xs">
-          <span className="text-slate-400">Trade Asset:</span>
-          <select
-            value={selectedSymbol}
-            onChange={(e) => setSelectedSymbol(e.target.value)}
-            aria-label="Select trading asset"
-            className="font-bold text-white bg-[#1e222d] px-2 py-0.5 rounded border border-[#2a2e39] outline-none cursor-pointer hover:border-violet-500/50"
-          >
-            {TRADEABLE_SYMBOLS.map((sym) => (
-              <option key={sym.value} value={sym.value} className="bg-[#131722] text-white">
-                {sym.label} {!isMarketOpen(sym.value, new Date(nowTick)) ? '(Closed)' : ''}
-              </option>
-            ))}
-          </select>
-          <span className="text-emerald-400 font-bold">
-            ${formatSymbolPrice(currentSymbolPrice, selectedSymbol)}
-          </span>
-          {!marketOpen && (
-            <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[10px]">
-              <Clock className="h-3 w-3" /> CLOSED
-            </span>
-          )}
+          {/* Top-Left Corner Symbol Switcher (syncs chart + Buy/Sell price automatically) */}
+          <div ref={symbolMenuRef} className="relative border-l border-[#2a2e39] pl-3">
+            <button
+              type="button"
+              onClick={() => setSymbolMenuOpen(!symbolMenuOpen)}
+              className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#1e222d] hover:bg-[#2a2e39] border border-[#2a2e39] text-white font-mono font-bold text-xs transition"
+            >
+              <Search className="h-3.5 w-3.5 text-slate-400" />
+              <span>{currentSymbolInfo.value}</span>
+              <span className="text-emerald-400 font-semibold hidden sm:inline">
+                ${formatSymbolPrice(currentSymbolPrice, selectedSymbol)}
+              </span>
+              {!marketOpen && (
+                <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-700/70 text-slate-300 text-[10px] font-sans">
+                  <Lock className="h-2.5 w-2.5" /> Closed
+                </span>
+              )}
+              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+            </button>
+
+            {symbolMenuOpen && (
+              <div className="absolute left-3 top-9 w-72 bg-[#1e222d] border border-[#2a2e39] rounded-xl shadow-2xl overflow-hidden z-[1100]">
+                <div className="p-2 border-b border-[#2a2e39] flex items-center gap-2 bg-[#131722]">
+                  <Search className="h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    autoFocus
+                    placeholder="Search symbol (e.g. BTC, XAU)..."
+                    value={symbolSearch}
+                    onChange={(e) => setSymbolSearch(e.target.value)}
+                    className="w-full bg-transparent text-xs text-white outline-none placeholder:text-slate-500"
+                  />
+                </div>
+                <div className="max-h-72 overflow-y-auto divide-y divide-[#2a2e39]/50">
+                  {filteredSymbols.map((sym) => {
+                    const open = isMarketOpen(sym.value, new Date(nowTick));
+                    const price = livePrices[sym.value] ?? sym.baselinePrice;
+                    const active = selectedSymbol === sym.value;
+                    return (
+                      <button
+                        key={sym.value}
+                        type="button"
+                        onClick={() => {
+                          setSelectedSymbol(sym.value);
+                          setSymbolMenuOpen(false);
+                          setSymbolSearch('');
+                        }}
+                        className={`w-full px-3 py-2 flex items-center justify-between text-left hover:bg-[#2a2e39] transition ${
+                          active ? 'bg-violet-600/20' : ''
+                        }`}
+                      >
+                        <div className="flex flex-col">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono font-bold text-white text-xs">{sym.value}</span>
+                            {!open && (
+                              <span className="px-1.5 py-0.2 rounded bg-slate-700 text-slate-300 text-[9px] font-sans">
+                                Weekend Closed
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[10px] text-slate-400 font-sans">{sym.name}</span>
+                        </div>
+                        <span className="font-mono text-xs text-slate-200 font-semibold">
+                          ${formatSymbolPrice(price, sym.value)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  {filteredSymbols.length === 0 && (
+                    <div className="px-3 py-4 text-center text-xs text-slate-500">No matching symbols</div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Right: Balance, Equity, Live P/L */}
@@ -436,45 +515,16 @@ export default function TerminalPage() {
           style={{ height: '100%', width: '100%' }}
         />
 
-        {/* 2A. BUY / SELL FLOATING WIDGET */}
+        {/* 2A. CLEAN TRADINGVIEW-STYLE BUY / SELL FLOATING WIDGET */}
         <div className="absolute top-14 left-14 z-[999] flex flex-col gap-1.5 bg-[#1e222d]/95 p-2 rounded-xl border border-[#2a2e39] shadow-2xl backdrop-blur-md">
-          {/* Symbol Selector Pills (syncs chart + Buy/Sell price) */}
-          <div className="flex flex-wrap gap-1 pb-1 border-b border-[#2a2e39] max-w-[300px]">
-            {TRADEABLE_SYMBOLS.map((sym) => {
-              const open = isMarketOpen(sym.value, new Date(nowTick));
-              return (
-                <button
-                  key={sym.value}
-                  type="button"
-                  onClick={() => setSelectedSymbol(sym.value)}
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold transition border flex items-center gap-1 ${
-                    selectedSymbol === sym.value
-                      ? 'bg-violet-600 border-violet-400 text-white shadow-[0_0_8px_rgba(139,92,246,0.5)]'
-                      : 'bg-[#131722] border-[#2a2e39] text-slate-400 hover:text-white hover:border-slate-500'
-                  }`}
-                >
-                  <span>{sym.label}</span>
-                  {!open && <span className="h-1.5 w-1.5 rounded-full bg-amber-400" title="Market closed" />}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Market Closed Warning */}
-          {!marketOpen && (
-            <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[10px] font-sans">
-              <Clock className="h-3 w-3 shrink-0" />
-              <span>{currentSymbolInfo.label} closed — reopens Sun 22:00 UTC</span>
-            </div>
-          )}
-
           <div className="flex items-center gap-1">
             {/* Sell */}
             <button
               type="button"
               disabled={orderSubmitting || !marketOpen}
               onClick={() => handleQuickTrade('SELL')}
-              className="flex flex-col items-center justify-center px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 active:scale-95 text-white transition font-mono min-w-[95px] shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
+              title={!marketOpen ? 'Trading disabled while market is closed' : undefined}
+              className="flex flex-col items-center justify-center px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 active:scale-95 text-white transition font-mono min-w-[95px] shadow-sm disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-rose-600"
             >
               <span className="text-[10px] font-bold uppercase tracking-wider font-sans text-rose-100">
                 {marketOpen ? 'Sell / Short' : 'Closed'}
@@ -492,9 +542,10 @@ export default function TerminalPage() {
                 step="0.01"
                 min="0.01"
                 max="50"
+                disabled={!marketOpen}
                 value={orderSize}
                 onChange={(e) => setOrderSize(Math.max(0.01, parseFloat(e.target.value) || 0.01))}
-                className="w-14 bg-transparent text-center font-mono font-bold text-xs text-white outline-none"
+                className="w-14 bg-transparent text-center font-mono font-bold text-xs text-white outline-none disabled:opacity-50"
               />
             </div>
 
@@ -503,7 +554,8 @@ export default function TerminalPage() {
               type="button"
               disabled={orderSubmitting || !marketOpen}
               onClick={() => handleQuickTrade('BUY')}
-              className="flex flex-col items-center justify-center px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 active:scale-95 text-white transition font-mono min-w-[95px] shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
+              title={!marketOpen ? 'Trading disabled while market is closed' : undefined}
+              className="flex flex-col items-center justify-center px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 active:scale-95 text-white transition font-mono min-w-[95px] shadow-sm disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-blue-600"
             >
               <span className="text-[10px] font-bold uppercase tracking-wider font-sans text-blue-100">
                 {marketOpen ? 'Buy / Long' : 'Closed'}
@@ -516,15 +568,16 @@ export default function TerminalPage() {
             {/* Advanced Toggle */}
             <button
               type="button"
+              disabled={!marketOpen}
               onClick={() => setShowAdvancedOrder(!showAdvancedOrder)}
-              className={`p-2 rounded-lg border transition ${showAdvancedOrder ? 'bg-violet-600 border-violet-400 text-white' : 'bg-[#131722] border-[#2a2e39] text-slate-400 hover:text-white'}`}
+              className={`p-2 rounded-lg border transition disabled:opacity-40 disabled:cursor-not-allowed ${showAdvancedOrder ? 'bg-violet-600 border-violet-400 text-white' : 'bg-[#131722] border-[#2a2e39] text-slate-400 hover:text-white'}`}
               title="Configure TP / SL / Leverage"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
             </button>
           </div>
 
-          {showAdvancedOrder && (
+          {showAdvancedOrder && marketOpen && (
             <div className="pt-2 border-t border-[#2a2e39] grid grid-cols-2 gap-2 text-[11px] font-mono">
               <div>
                 <label className="text-[9px] text-slate-400 uppercase font-sans">Stop Loss ($)</label>
@@ -598,7 +651,7 @@ export default function TerminalPage() {
 
         {/* Order feedback toast */}
         {orderToast && (
-          <div className={`absolute top-36 left-14 z-[1000] p-2.5 rounded-lg border text-xs flex items-center gap-2 shadow-2xl backdrop-blur-md ${orderToast.type === 'success' ? 'bg-emerald-950/90 border-emerald-500 text-emerald-200' : 'bg-rose-950/90 border-rose-500 text-rose-200'}`}>
+          <div className={`absolute top-28 left-14 z-[1000] p-2.5 rounded-lg border text-xs flex items-center gap-2 shadow-2xl backdrop-blur-md ${orderToast.type === 'success' ? 'bg-emerald-950/90 border-emerald-500 text-emerald-200' : 'bg-rose-950/90 border-rose-500 text-rose-200'}`}>
             {orderToast.type === 'success' ? <CheckCircle2 className="h-4 w-4 text-emerald-400" /> : <AlertCircle className="h-4 w-4 text-rose-400" />}
             <span>{orderToast.message}</span>
           </div>
