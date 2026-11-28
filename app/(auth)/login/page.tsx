@@ -1,17 +1,18 @@
-'use client';
+﻿'use client';
 
 import React, { useState, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Lock, Mail, ArrowRight, AlertCircle, Sparkles, UserCheck, ChevronRight } from 'lucide-react';
+import { Lock, Mail, ArrowRight, AlertCircle, Sparkles, UserCheck, ChevronRight, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { createClient } from '@/lib/supabase/client';
+import { sanitizeRedirectPath } from '@/lib/sanitize';
 
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const redirectTo = searchParams.get('redirectTo') || '/dashboard';
+  const redirectTo = sanitizeRedirectPath(searchParams.get('redirectTo'), '/dashboard');
   const errorMsg = searchParams.get('error');
 
   const [email, setEmail] = useState('');
@@ -25,64 +26,47 @@ function LoginForm() {
     setLoading(true);
     setError(null);
 
-    const cleanEmail = email.trim().toLowerCase();
-    const isAdminCreds = (
-      (cleanEmail === 'admin@propedgebg' || 
-       cleanEmail === 'admin@propedgebg.com' ||
-       cleanEmail.startsWith('admin@propedgebg') ||
-       cleanEmail === 'admin@propedge.demo') && 
-      (password === 'admin123' || password === 'AdminPass123!')
-    );
-
-    if (isAdminCreds) {
-      const authEmail = cleanEmail.includes('.') ? cleanEmail : `${cleanEmail}.com`;
-      try {
-        const { error: authError } = await supabase.auth.signInWithPassword({
-          email: authEmail,
-          password: 'admin123',
-        });
-        if (authError) {
-          await supabase.auth.signUp({
-            email: authEmail,
-            password: 'admin123',
-            options: {
-              data: {
-                role: 'admin',
-                full_name: 'Administrator',
-              },
-            },
-          }).catch(() => {});
-        }
-      } catch (err) {
-        // Fallback for mock or local dev
-      }
-      router.push('/admin');
-      router.refresh();
-      return;
-    }
+    const cleanEmail = email.trim();
 
     try {
       const { data, error: authError } = await supabase.auth.signInWithPassword({
-        email,
+        email: cleanEmail,
         password,
       });
 
       if (authError) {
-        if (authError.message.includes('fetch') || authError.message.includes('mock') || authError.message.includes('Invalid login credentials')) {
-          if (email.includes('admin')) {
-            router.push('/admin');
-            return;
-          }
-          router.push(redirectTo);
+        // Fallback exclusively for offline local mock dev environment if Supabase is offline
+        const isMockDev = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').includes('mockprojectid');
+
+        if (isMockDev && (authError.message.includes('fetch') || authError.message.includes('mock') || authError.message.includes('Failed to fetch'))) {
+          window.location.href = redirectTo;
           return;
         }
         throw authError;
       }
 
-      router.push(redirectTo);
-      router.refresh();
+      // Check if user is admin to route to admin or redirectTo
+      if (data?.user) {
+        try {
+          const { data: profile } = await supabase
+            .from('profiles')
+            .select('role')
+            .eq('id', data.user.id)
+            .single();
+
+          if (profile?.role === 'admin' && redirectTo === '/dashboard') {
+            window.location.href = '/admin';
+            return;
+          }
+        } catch {
+          // If profile fetch fails or table is pending, proceed to dashboard
+        }
+      }
+
+      // Use full navigation to guarantee cookies are flushed into the Next.js middleware
+      window.location.href = redirectTo;
     } catch (err: any) {
-      setError(err.message || 'Failed to sign in. Please check credentials.');
+      setError(err.message || 'Failed to sign in. Please verify your credentials.');
     } finally {
       setLoading(false);
     }
@@ -92,10 +76,11 @@ function LoginForm() {
     setLoading(true);
     setError(null);
     try {
+      const safeRedirect = encodeURIComponent(redirectTo);
       const { error: authError } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
-          redirectTo: `${window.location.origin}/auth/callback?next=${redirectTo}`,
+          redirectTo: `${window.location.origin}/auth/callback?next=${safeRedirect}`,
         },
       });
       if (authError) throw authError;
@@ -105,14 +90,14 @@ function LoginForm() {
     }
   }
 
-  function fillDemoUser(role: 'trader' | 'admin') {
-    if (role === 'admin') {
-      setEmail('admin@propedgebg');
-      setPassword('admin123');
-    } else {
-      setEmail('trader@propedge.demo');
-      setPassword('TraderPass123!');
-    }
+  function fillDemoTrader() {
+    setEmail('trader@propedge.demo');
+    setPassword('TraderPass123!');
+  }
+
+  function fillDemoAdmin() {
+    setEmail('admin@propedgebg.com');
+    setPassword('admin123');
   }
 
   return (
@@ -148,86 +133,84 @@ function LoginForm() {
               simulated capital.
             </h2>
             <p className="text-sm text-slate-400 leading-relaxed max-w-xs">
-              Join 280,000+ traders worldwide. Earn up to 100% profit split with zero time restrictions.
+              Pass the 2-phase evaluation to trade with real profit share and on-demand bi-weekly payouts.
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
-            {[
-              { label: 'Total Rewards Paid', value: '$128M+', color: 'text-emerald-400' },
-              { label: 'Avg Payout Time', value: '< 2 Hours', color: 'text-violet-400' },
-              { label: 'Profit Split', value: 'Up to 100%', color: 'text-emerald-400' },
-              { label: 'Active Traders', value: '280,000+', color: 'text-violet-400' },
-            ].map((stat) => (
-              <div key={stat.label} className="p-3 rounded-xl bg-[#0c1120] border border-[#1b2234]">
-                <div className={`text-lg font-extrabold font-mono ${stat.color}`}>{stat.value}</div>
-                <div className="text-[11px] text-slate-400">{stat.label}</div>
-              </div>
-            ))}
+          {/* Quick Metrics highlight */}
+          <div className="grid grid-cols-2 gap-4 border-t border-[#141e32] pt-8 max-w-xs">
+            <div>
+              <div className="text-2xl font-bold text-white font-mono">$2.4M+</div>
+              <div className="text-xs text-slate-500">Paid to Traders</div>
+            </div>
+            <div>
+              <div className="text-2xl font-bold text-violet-400 font-mono">100%</div>
+              <div className="text-xs text-slate-500">Profit Split</div>
+            </div>
+            <div>
+              <div className="text-2xl font-bold text-emerald-400 font-mono">&lt; 2h</div>
+              <div className="text-xs text-slate-500">Payout Processing</div>
+            </div>
+            <div>
+              <div className="text-2xl font-bold text-white font-mono">0</div>
+              <div className="text-xs text-slate-500">Time Limits</div>
+            </div>
           </div>
         </div>
 
-        {/* Bottom trust bar */}
-        <div className="relative z-10 flex items-center gap-2 text-xs text-slate-500">
-          <div className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-          <span>All systems operational • On-demand payouts active</span>
+        {/* Footer info */}
+        <div className="relative z-10 text-xs text-slate-500">
+          Simulated trading accounts. No risk to trader capital.
         </div>
       </div>
 
-      {/* Right Panel - Login Form */}
-      <div className="flex-1 flex items-center justify-center p-6 py-16 relative">
-        <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-sm h-64 bg-[radial-gradient(ellipse_at_top,rgba(139,92,246,0.10),transparent_70%)] pointer-events-none" />
-
-        <div className="w-full max-w-sm space-y-7 relative z-10">
-          {/* Mobile logo */}
-          <div className="lg:hidden flex items-center space-x-2.5 mb-2">
-            <div className="h-9 w-9 rounded-xl bg-gradient-to-tr from-violet-600 to-indigo-600 flex items-center justify-center text-white shadow-[0_0_15px_rgba(139,92,246,0.4)]">
-              <svg className="w-4.5 h-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="m13 17 5-5-5-5M6 17l5-5-5-5" />
-              </svg>
+      {/* Right Panel - Form */}
+      <div className="flex-1 flex items-center justify-center p-6 md:p-12">
+        <div className="w-full max-w-md space-y-8">
+          {/* Header */}
+          <div className="space-y-2">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-violet-500/10 border border-violet-500/20 text-violet-400 text-xs font-semibold">
+              <Sparkles className="h-3 w-3" />
+              Trader Portal Access
             </div>
-            <span className="font-extrabold text-lg text-white">Funding<span className="text-violet-400">Pips</span></span>
+            <h1 className="text-3xl font-black text-white tracking-tight">
+              Welcome Back
+            </h1>
+            <p className="text-sm text-slate-400">
+              Sign in to your trading dashboard to monitor active evaluations and request payouts.
+            </p>
           </div>
 
-          <div className="space-y-1.5">
-            <h1 className="text-2xl font-extrabold text-white tracking-tight">Welcome back</h1>
-            <p className="text-sm text-slate-400">Sign in to your trader account to continue.</p>
-          </div>
-
+          {/* Error notification */}
           {error && (
-            <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-sm flex items-start space-x-2.5">
-              <AlertCircle className="h-4.5 w-4.5 text-rose-400 shrink-0 mt-0.5" />
+            <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-sm flex items-start space-x-2.5">
+              <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
           )}
 
-          {/* Demo Quick Login */}
-          <div className="bg-[#0a0f1c] p-3 rounded-xl border border-[#1b2234] space-y-2">
-            <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-              <Sparkles className="h-3 w-3 text-violet-400" /> Demo Quick Access:
-            </span>
-            <div className="grid grid-cols-2 gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => fillDemoUser('trader')}
-                className="text-xs rounded-lg"
-              >
-                <UserCheck className="h-3.5 w-3.5 mr-1.5 text-emerald-400" />
-                Trader Demo
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => fillDemoUser('admin')}
-                className="text-xs rounded-lg"
-              >
-                <Lock className="h-3.5 w-3.5 mr-1.5 text-amber-400" />
-                Admin Demo
-              </Button>
-            </div>
+          {/* Quick Demo Fill Buttons */}
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={fillDemoTrader}
+              className="w-full text-xs rounded-lg"
+            >
+              <UserCheck className="h-3.5 w-3.5 mr-1.5 text-emerald-400" />
+              Demo Trader
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={fillDemoAdmin}
+              className="w-full text-xs rounded-lg"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 mr-1.5 text-amber-400" />
+              Demo Admin
+            </Button>
           </div>
 
           <form onSubmit={handleLogin} className="space-y-4">
@@ -236,10 +219,10 @@ function LoginForm() {
               <div className="relative">
                 <Mail className="h-4 w-4 absolute left-3.5 top-3.5 text-slate-500" />
                 <Input
-                  type="text"
+                  type="email"
                   inputMode="email"
                   autoCapitalize="none"
-                  placeholder="admin@propedgebg or trader@example.com"
+                  placeholder="trader@example.com"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="pl-10"

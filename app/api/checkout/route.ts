@@ -1,26 +1,63 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { validateCoupon } from '@/lib/coupons';
+import { rateLimiter, RATE_LIMIT_PRESETS, getClientIp } from '@/lib/rate-limit';
+import { sanitizeString } from '@/lib/sanitize';
+
+const checkoutSchema = z.object({
+  planId: z.string().uuid(),
+  couponCode: z.string().max(30).optional().nullable(),
+  billingDetails: z.object({
+    fullName: z.string().min(2).max(100),
+    email: z.string().email().max(100),
+    country: z.string().max(100).optional(),
+    streetAddress: z.string().max(200).optional(),
+    city: z.string().max(100).optional(),
+    postalCode: z.string().max(20).optional(),
+  }).optional(),
+});
 
 export async function POST(req: NextRequest) {
   try {
-    const supabase = createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    const body = await req.json();
-    const { planId, billingDetails, couponCode } = body;
-
-    if (!planId) {
-      return NextResponse.json({ error: 'Plan ID is required' }, { status: 400 });
+    // 1. Rate limiting
+    const ip = getClientIp(req);
+    const rateCheck = rateLimiter.check(`checkout:${ip}`, RATE_LIMIT_PRESETS.CHECKOUT);
+    if (!rateCheck.success) {
+      return NextResponse.json(
+        { error: 'Too many checkout attempts. Please try again shortly.' },
+        { status: 429, headers: { 'Retry-After': String(rateCheck.reset) } }
+      );
     }
 
-    // Determine target user id
+    // 2. Authentication check
+    const supabase = createClient();
+    const { data: { user } } = await supabase.auth.getUser();
+
+    const isMockDev = process.env.NODE_ENV !== 'production' &&
+      (process.env.NEXT_PUBLIC_SUPABASE_URL || '').includes('mockprojectid');
+
+    if (!user && !isMockDev) {
+      return NextResponse.json(
+        { error: 'Authentication required. Please sign in or register to purchase an evaluation account.' },
+        { status: 401 }
+      );
+    }
+
     const userId = user?.id || '00000000-0000-0000-0000-000000000001';
 
-    // Fetch plan details from Supabase admin client
+    // 3. Input validation
+    const rawBody = await req.json();
+    const validation = checkoutSchema.safeParse(rawBody);
+    if (!validation.success) {
+      return NextResponse.json({ error: validation.error.format() }, { status: 400 });
+    }
+
+    const { planId, billingDetails, couponCode: rawCoupon } = validation.data;
+    const couponCode = rawCoupon ? sanitizeString(rawCoupon) : null;
+
+    // 4. Fetch plan details from Supabase admin client
     const admin = createAdminClient();
     const { data: plan, error: planError } = await admin
       .from('plans')
@@ -29,12 +66,12 @@ export async function POST(req: NextRequest) {
       .single();
 
     if (planError || !plan) {
-      return NextResponse.json({ error: 'Plan not found' }, { status: 404 });
+      return NextResponse.json({ error: 'Evaluation plan not found' }, { status: 404 });
     }
 
     const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
 
-    // Validate Coupon if provided
+    // 5. Validate Coupon if provided
     let discountPct = 0;
     let appliedCouponCode: string | null = null;
 
@@ -52,18 +89,27 @@ export async function POST(req: NextRequest) {
     // Generate unique account number
     const randomAccNum = `PE-${Math.floor(100000 + Math.random() * 900000)}`;
 
-    // 1. Ensure / update profile details with billing info
-    const traderName = billingDetails?.fullName || user?.user_metadata?.full_name || 'PropEdge Trader';
-    const traderEmail = billingDetails?.email || user?.email || 'trader@propedge.test';
+    // 6. Ensure / update profile details with sanitized billing info
+    const traderName = billingDetails?.fullName 
+      ? sanitizeString(billingDetails.fullName) 
+      : user?.user_metadata?.full_name 
+      ? sanitizeString(user.user_metadata.full_name) 
+      : 'PropEdge Trader';
+
+    const traderEmail = billingDetails?.email 
+      ? sanitizeString(billingDetails.email) 
+      : user?.email 
+      ? sanitizeString(user.email) 
+      : 'trader@propedge.test';
 
     await admin.from('profiles').upsert({
       id: userId,
       email: traderEmail,
       full_name: traderName,
-      role: 'user',
+      role: 'user', // Always ensure role is user, never allow role escalation via checkout
     });
 
-    // 2. Provision new trading account in Phase 1
+    // 7. Provision new trading account in Phase 1
     const { data: newAccount, error: accError } = await admin
       .from('trading_accounts')
       .insert({
@@ -85,10 +131,10 @@ export async function POST(req: NextRequest) {
 
     if (accError) {
       console.error('Account provisioning error:', accError);
-      return NextResponse.json({ error: accError.message }, { status: 500 });
+      return NextResponse.json({ error: 'Failed to provision trading account' }, { status: 500 });
     }
 
-    // 3. Record order payment in payments table
+    // 8. Record order payment in payments table
     await admin.from('payments').insert({
       user_id: userId,
       plan_id: plan.id,
@@ -103,10 +149,10 @@ export async function POST(req: NextRequest) {
       accountNumber: randomAccNum,
       finalAmount: finalPrice,
       discountApplied: discountPct,
-      url: `${appUrl}/checkout/success?account_number=${randomAccNum}`,
+      url: `${appUrl}/checkout/success?account_number=${encodeURIComponent(randomAccNum)}`,
     });
   } catch (error: any) {
     console.error('Checkout error:', error);
-    return NextResponse.json({ error: error.message || 'Checkout failed' }, { status: 500 });
+    return NextResponse.json({ error: 'Checkout failed' }, { status: 500 });
   }
 }

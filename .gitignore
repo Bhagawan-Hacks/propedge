@@ -15,7 +15,24 @@ yarn-debug.log*
 yarn-error.log*
 
 # local env files
+.env
 .env*.local
+.env.local
+.env.development
+.env.test
+.env.production
+.env.staging
+*.env
+
+# secrets, keys & credentials
+*.pem
+*.key
+*.cert
+*.crt
+id_rsa*
+*.pfx
+credentials.json
+service-account*.json
 
 # vercel
 .vercel

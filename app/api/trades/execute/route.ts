@@ -5,13 +5,15 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { fetchBinanceBookTicker } from '@/lib/binance/rest';
 import { calculateExecutionPrice } from '@/lib/engine/slippage';
 import { calculateRequiredMargin, MAX_PROP_LEVERAGE } from '@/lib/engine/margin';
+import { rateLimiter, RATE_LIMIT_PRESETS, getClientIp } from '@/lib/rate-limit';
+import { sanitizeString } from '@/lib/sanitize';
 
 const executeOrderSchema = z.object({
   accountId: z.string().uuid(),
   symbol: z.string().min(3).max(10),
   side: z.enum(['BUY', 'SELL']),
   type: z.enum(['MARKET', 'LIMIT']).default('MARKET'),
-  size: z.number().positive(),
+  size: z.number().positive().max(1000),
   leverage: z.number().int().min(1).max(MAX_PROP_LEVERAGE),
   clientPrice: z.number().positive().optional().nullable(),
   stopLoss: z.number().positive().optional().nullable(),
@@ -20,19 +22,39 @@ const executeOrderSchema = z.object({
 
 export async function POST(req: NextRequest) {
   try {
+    // 1. Rate limiting
+    const ip = getClientIp(req);
+    const rateCheck = rateLimiter.check(`trade_exec:${ip}`, RATE_LIMIT_PRESETS.TRADING);
+    if (!rateCheck.success) {
+      return NextResponse.json(
+        { error: 'Order execution rate limit reached. Please wait a moment.' },
+        { status: 429, headers: { 'Retry-After': String(rateCheck.reset) } }
+      );
+    }
+
+    // 2. Authentication check
     const supabase = createClient();
     const { data: { user } } = await supabase.auth.getUser();
 
+    const isMockDev = process.env.NODE_ENV !== 'production' &&
+      (process.env.NEXT_PUBLIC_SUPABASE_URL || '').includes('mockprojectid');
+
+    if (!user && !isMockDev) {
+      return NextResponse.json({ error: 'Unauthorized: Authentication required' }, { status: 401 });
+    }
+
+    // 3. Input validation
     const body = await req.json();
     const validation = executeOrderSchema.safeParse(body);
     if (!validation.success) {
       return NextResponse.json({ error: validation.error.format() }, { status: 400 });
     }
 
-    const { accountId, symbol, side, size, leverage, clientPrice, stopLoss, takeProfit } = validation.data;
+    const { accountId, side, size, leverage, clientPrice, stopLoss, takeProfit } = validation.data;
+    const symbol = sanitizeString(validation.data.symbol).toUpperCase();
     const admin = createAdminClient();
 
-    // 1. Fetch and verify account ownership and status
+    // 4. Fetch and verify account ownership and status
     const { data: account, error: accError } = await admin
       .from('trading_accounts')
       .select('*')
@@ -45,18 +67,30 @@ export async function POST(req: NextRequest) {
 
     const acc = account as any;
 
+    // Verify account ownership
+    if (user && acc.user_id !== user.id) {
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('role')
+        .eq('id', user.id)
+        .single();
+
+      if (profile?.role !== 'admin') {
+        return NextResponse.json({ error: 'Unauthorized: Account does not belong to user' }, { status: 403 });
+      }
+    }
+
     if (!['phase1', 'phase2', 'funded'].includes(acc.status)) {
       return NextResponse.json({
         error: `Account is not eligible to trade (current status: ${acc.status})`
       }, { status: 400 });
     }
 
-    // 2. Fetch live market price with multi-mirror support & client price fallback
+    // 5. Fetch live market price with multi-mirror support & client price fallback
     const ticker = await fetchBinanceBookTicker(symbol, clientPrice || undefined);
 
     let basePrice: number;
     if (clientPrice && clientPrice > 0) {
-      // Validate that client price is within reasonable bounds of server ticker
       if (ticker && Math.abs(ticker.midPrice - clientPrice) / clientPrice < 0.05) {
         basePrice = ticker.midPrice;
       } else {
@@ -69,7 +103,7 @@ export async function POST(req: NextRequest) {
     const executionDetails = calculateExecutionPrice(side, basePrice);
     const executedPrice = executionDetails.executedPrice;
 
-    // 3. Margin check
+    // 6. Margin check
     const marginCalc = calculateRequiredMargin(size, executedPrice, leverage);
     if (marginCalc.requiredMargin > Number(acc.free_margin)) {
       return NextResponse.json({
@@ -77,7 +111,7 @@ export async function POST(req: NextRequest) {
       }, { status: 400 });
     }
 
-    // 4. Atomic trade execution via Supabase RPC or locked insert
+    // 7. Atomic trade execution via Supabase RPC or locked insert
     const { data: rpcResult, error: rpcError } = await admin.rpc('execute_trade_atomic', {
       p_account_id: accountId,
       p_symbol: symbol,
@@ -144,6 +178,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(rpcResult);
   } catch (err: any) {
     console.error('Execute order error:', err);
-    return NextResponse.json({ error: err.message || 'Trade execution failed' }, { status: 500 });
+    return NextResponse.json({ error: 'Trade execution failed' }, { status: 500 });
   }
 }

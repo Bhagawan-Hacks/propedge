@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { 
   ShieldAlert, 
   Users, 
@@ -24,12 +25,14 @@ import { createClient } from '@/lib/supabase/client';
 import { TradingAccount, Profile, Payout, RuleEvent } from '@/types';
 
 export default function AdminPage() {
+  const router = useRouter();
   const [accounts, setAccounts] = useState<any[]>([]);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [payouts, setPayouts] = useState<any[]>([]);
   const [ruleEvents, setRuleEvents] = useState<any[]>([]);
   const [activeTab, setActiveTab] = useState<'accounts' | 'payouts' | 'users' | 'audit'>('accounts');
   const [loading, setLoading] = useState(true);
+  const [authorized, setAuthorized] = useState<boolean | null>(null);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [filterQuery, setFilterQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
@@ -39,6 +42,33 @@ export default function AdminPage() {
   async function loadAdminData() {
     setLoading(true);
     try {
+      const { data: { user } } = await supabase.auth.getUser();
+
+      const isMockDev = process.env.NODE_ENV !== 'production' &&
+        (process.env.NEXT_PUBLIC_SUPABASE_URL || '').includes('mockprojectid');
+
+      if (!user && !isMockDev) {
+        setAuthorized(false);
+        router.push('/login?redirectTo=/admin');
+        return;
+      }
+
+      if (user) {
+        const { data: prof } = await supabase
+          .from('profiles')
+          .select('role')
+          .eq('id', user.id)
+          .single();
+
+        if (prof?.role !== 'admin' && !isMockDev) {
+          setAuthorized(false);
+          router.push('/dashboard');
+          return;
+        }
+      }
+
+      setAuthorized(true);
+
       // 1. Accounts
       const { data: accs } = await supabase
         .from('trading_accounts')

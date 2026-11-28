@@ -2,29 +2,52 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { rateLimiter, RATE_LIMIT_PRESETS, getClientIp } from '@/lib/rate-limit';
+import { sanitizeString } from '@/lib/sanitize';
 
 const payoutSchema = z.object({
   accountId: z.string().uuid(),
-  amount: z.number().positive(),
-  paymentMethod: z.string().default('Crypto USDT (TRC20)'),
-  destinationAddress: z.string().min(5),
+  amount: z.number().positive().max(1000000),
+  paymentMethod: z.string().max(50).default('Crypto USDT (TRC20)'),
+  destinationAddress: z.string().min(5).max(120),
 });
 
 export async function POST(req: NextRequest) {
   try {
+    // 1. Rate limiting
+    const ip = getClientIp(req);
+    const rateCheck = rateLimiter.check(`payout:${ip}`, RATE_LIMIT_PRESETS.PAYOUT);
+    if (!rateCheck.success) {
+      return NextResponse.json(
+        { error: 'Too many payout requests submitted. Please wait before submitting again.' },
+        { status: 429, headers: { 'Retry-After': String(rateCheck.reset) } }
+      );
+    }
+
+    // 2. Enforce Authentication
     const supabase = createClient();
     const { data: { user } } = await supabase.auth.getUser();
 
+    const isMockDev = process.env.NODE_ENV !== 'production' &&
+      (process.env.NEXT_PUBLIC_SUPABASE_URL || '').includes('mockprojectid');
+
+    if (!user && !isMockDev) {
+      return NextResponse.json({ error: 'Unauthorized: Authentication required' }, { status: 401 });
+    }
+
+    // 3. Input validation & sanitization
     const body = await req.json();
     const validation = payoutSchema.safeParse(body);
     if (!validation.success) {
       return NextResponse.json({ error: validation.error.format() }, { status: 400 });
     }
 
-    const { accountId, amount, paymentMethod, destinationAddress } = validation.data;
+    const { accountId, amount, paymentMethod: rawMethod, destinationAddress: rawAddress } = validation.data;
+    const paymentMethod = sanitizeString(rawMethod);
+    const destinationAddress = sanitizeString(rawAddress);
     const admin = createAdminClient();
 
-    // 1. Fetch account
+    // 4. Fetch account
     const { data: account, error: accError } = await admin
       .from('trading_accounts')
       .select('*')
@@ -35,8 +58,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Trading account not found' }, { status: 404 });
     }
 
-    if (user && account.user_id !== user.id && user.email !== 'admin@propedge.demo') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
+    // 5. Check ownership & authorization
+    let isUserAdmin = false;
+    if (user) {
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('role')
+        .eq('id', user.id)
+        .single();
+      isUserAdmin = profile?.role === 'admin';
+    }
+
+    if (user && account.user_id !== user.id && !isUserAdmin) {
+      return NextResponse.json({ error: 'Unauthorized: Account does not belong to user' }, { status: 403 });
     }
 
     // Must be funded
@@ -93,7 +127,6 @@ export async function POST(req: NextRequest) {
     });
   } catch (err: any) {
     console.error('Payout request error:', err);
-    return NextResponse.json({ error: err.message || 'Payout request failed' }, { status: 500 });
+    return NextResponse.json({ error: 'Payout request failed' }, { status: 500 });
   }
 }
-

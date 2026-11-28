@@ -1,4 +1,4 @@
-import { createServerClient } from '@supabase/ssr';
+﻿import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 
 export async function updateSession(request: NextRequest) {
@@ -34,32 +34,83 @@ export async function updateSession(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  const isAuthRoute = request.nextUrl.pathname.startsWith('/login') ||
-                      request.nextUrl.pathname.startsWith('/signup') ||
-                      request.nextUrl.pathname.startsWith('/reset-password');
+  const pathname = request.nextUrl.pathname;
 
-  const isProtectedRoute = request.nextUrl.pathname.startsWith('/dashboard') ||
-                           request.nextUrl.pathname.startsWith('/terminal') ||
-                           request.nextUrl.pathname.startsWith('/payouts') ||
-                           request.nextUrl.pathname.startsWith('/admin');
+  const isAuthRoute = pathname.startsWith('/login') ||
+                      pathname.startsWith('/signup') ||
+                      pathname.startsWith('/reset-password');
 
-  // If user is not logged in and attempts to access protected routes, redirect to login
-  // Note: if supabase credentials are still dummy local mock keys, allow viewing so dev is not blocked
+  const isAdminRoute = pathname.startsWith('/admin') ||
+                       pathname.startsWith('/api/admin');
+
+  const isProtectedRoute = pathname.startsWith('/dashboard') ||
+                           pathname.startsWith('/terminal') ||
+                           pathname.startsWith('/payouts') ||
+                           pathname.startsWith('/certificate') ||
+                           isAdminRoute;
+
+  // If supabaseUrl points to mock project, allow access for mock/dev environment
   const isMockEnv = supabaseUrl.includes('mockprojectid');
 
+  // Helper to preserve cookies across Next.js redirects
+  const createRedirect = (targetUrl: URL) => {
+    const redirectResponse = NextResponse.redirect(targetUrl);
+    supabaseResponse.cookies.getAll().forEach(({ name, value, ...options }) => {
+      redirectResponse.cookies.set(name, value, options);
+    });
+    return redirectResponse;
+  };
+
+  // Enforce authentication for protected routes
   if (!user && isProtectedRoute && !isMockEnv) {
+    if (pathname.startsWith('/api/')) {
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+    }
     const url = request.nextUrl.clone();
     url.pathname = '/login';
-    url.searchParams.set('redirectTo', request.nextUrl.pathname);
-    return NextResponse.redirect(url);
+    url.searchParams.set('redirectTo', pathname);
+    return createRedirect(url);
+  }
+
+  // Enforce strict Role-Based Access Control for Admin routes
+  if (isAdminRoute && user && !isMockEnv) {
+    try {
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('role')
+        .eq('id', user.id)
+        .single();
+
+      if (!profile || profile.role !== 'admin') {
+        if (pathname.startsWith('/api/')) {
+          return NextResponse.json({ error: 'Forbidden: Admin access required' }, { status: 403 });
+        }
+        const url = request.nextUrl.clone();
+        url.pathname = '/dashboard';
+        return createRedirect(url);
+      }
+    } catch {
+      if (pathname.startsWith('/api/')) {
+        return NextResponse.json({ error: 'Authorization check failed' }, { status: 403 });
+      }
+      const url = request.nextUrl.clone();
+      url.pathname = '/dashboard';
+      return createRedirect(url);
+    }
   }
 
   // If user is logged in and visits login/signup, redirect to dashboard
   if (user && isAuthRoute) {
     const url = request.nextUrl.clone();
     url.pathname = '/dashboard';
-    return NextResponse.redirect(url);
+    return createRedirect(url);
   }
 
   return supabaseResponse;
 }
+
+export const config = {
+  matcher: [
+    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+  ],
+};
