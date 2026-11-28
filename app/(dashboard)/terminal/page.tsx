@@ -219,7 +219,7 @@ export default function TerminalPage() {
       style: '1',
       locale: 'en',
       enable_publishing: false,
-      allow_symbol_change: false,
+      allow_symbol_change: true,
       calendar: true,
       support_host: 'https://www.tradingview.com',
       hide_side_toolbar: false,
@@ -536,7 +536,7 @@ export default function TerminalPage() {
 
             {/* Lot Size Input */}
             <div className="flex flex-col items-center justify-center bg-[#131722] border border-[#2a2e39] rounded-lg px-2 py-1">
-              <span className="text-[9px] text-slate-400 font-sans font-semibold uppercase">Lots</span>
+              <span className="text-[9px] text-slate-400 font-mono font-semibold uppercase">{currentSymbolInfo.value} Lots</span>
               <input
                 type="number"
                 step="0.01"
