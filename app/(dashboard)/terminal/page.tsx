@@ -184,7 +184,7 @@ export default function TerminalPage() {
         {/* Center: Chart + Positions (7 cols) */}
         <div className="lg:col-span-6 xl:col-span-7 flex flex-col gap-2 min-h-0">
           {/* Top: Candlestick Chart */}
-          <div className="h-[440px] xl:h-[480px]">
+          <div className="h-[480px] xl:h-[540px]">
             <TradingChart
               symbol={selectedSymbol}
               onPriceUpdate={(p) => setLivePrices((prev) => ({ ...prev, [selectedSymbol]: p }))}
