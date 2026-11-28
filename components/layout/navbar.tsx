@@ -84,6 +84,11 @@ export function Navbar() {
 
   const isAdmin = profile?.role === 'admin';
 
+  // Hide navbar on terminal so TradingView fills 100% of the screen
+  if (pathname?.startsWith('/terminal')) {
+    return null;
+  }
+
   return (
     <header className="border-b border-[#1b2234] bg-[#06080f]/90 backdrop-blur-xl sticky top-[33px] z-40 transition-all">
       <div className="container mx-auto px-4 h-16 flex items-center justify-between">

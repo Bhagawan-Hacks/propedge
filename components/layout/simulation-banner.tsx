@@ -1,13 +1,16 @@
-'use client';
+﻿'use client';
 
 import React, { useState } from 'react';
-import { Sparkles, X, ShieldCheck, ArrowRight } from 'lucide-react';
+import { ShieldCheck, ArrowRight, X } from 'lucide-react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 
 export function SimulationBanner() {
+  const pathname = usePathname();
   const [dismissed, setDismissed] = useState(false);
 
-  if (dismissed) return null;
+  // Do not show banner on terminal to maintain exact 1:1 full-screen TradingView layout
+  if (pathname?.startsWith('/terminal') || dismissed) return null;
 
   return (
     <div className="bg-[#070a14] border-b border-[#1b2234] text-slate-300 px-4 py-2 text-xs font-medium flex items-center justify-between shadow-sm sticky top-0 z-50 backdrop-blur-md">
